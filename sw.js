@@ -1,44 +1,60 @@
-// Service Worker — Saúde+
-const CACHE = 'saude-plus-v1';
-const ASSETS = [
-  './',
-  './index.html',
-  './manifest.json',
-  './icon-192.png',
-  './icon-512.png'
-];
+/* Saúde+ Service Worker — v20261207-v26
+   Estratégia:
+   - index.html / navegação: NETWORK-FIRST (sempre pega a versão nova; cache só se offline)
+   - Demais arquivos: cache-first com atualização em segundo plano
+*/
+var CACHE_NAME = 'saude-plus-v20261207-v26';
 
 self.addEventListener('install', function(e){
-  self.skipWaiting();
-  e.waitUntil(
-    caches.open(CACHE).then(function(c){
-      return c.addAll(ASSETS).catch(function(){ return null; });
-    })
-  );
+  self.skipWaiting(); // ativa imediatamente, sem esperar
 });
 
 self.addEventListener('activate', function(e){
   e.waitUntil(
     caches.keys().then(function(keys){
-      return Promise.all(keys.filter(function(k){ return k !== CACHE; }).map(function(k){ return caches.delete(k); }));
-    })
+      return Promise.all(keys.map(function(k){
+        if(k !== CACHE_NAME) return caches.delete(k); // apaga caches antigos
+      }));
+    }).then(function(){ return self.clients.claim(); })
   );
-  self.clients.claim();
+});
+
+self.addEventListener('message', function(e){
+  if(e.data && e.data.type === 'SKIP_WAITING') self.skipWaiting();
 });
 
 self.addEventListener('fetch', function(e){
-  // Network-first para Firebase e CDNs; cache-first para assets locais
-  var url = e.request.url;
-  if (url.includes('firebase') || url.includes('gstatic') || url.includes('googleapis') || url.includes('cdnjs') || url.includes('jsdelivr')) {
-    return; // deixa passar direto pra rede
-  }
-  e.respondWith(
-    caches.match(e.request).then(function(cached){
-      return cached || fetch(e.request).then(function(resp){
+  var req = e.request;
+  if(req.method !== 'GET') return;
+
+  var url = new URL(req.url);
+  var ehNavegacao = req.mode === 'navigate' || url.pathname === '/' || url.pathname.endsWith('/index.html');
+
+  if(ehNavegacao){
+    // NETWORK-FIRST: sempre tenta a rede primeiro
+    e.respondWith(
+      fetch(req).then(function(resp){
+        var clone = resp.clone();
+        caches.open(CACHE_NAME).then(function(c){ c.put(req, clone); });
         return resp;
       }).catch(function(){
-        return caches.match('./index.html');
-      });
+        return caches.match(req); // offline → usa cache
+      })
+    );
+    return;
+  }
+
+  // Demais recursos: cache-first + atualização em segundo plano
+  e.respondWith(
+    caches.match(req).then(function(cached){
+      var fetchPromise = fetch(req).then(function(resp){
+        if(resp && resp.status === 200 && url.origin === location.origin){
+          var clone = resp.clone();
+          caches.open(CACHE_NAME).then(function(c){ c.put(req, clone); });
+        }
+        return resp;
+      }).catch(function(){ return cached; });
+      return cached || fetchPromise;
     })
   );
 });
